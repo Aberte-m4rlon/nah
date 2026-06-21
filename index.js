@@ -29,14 +29,12 @@ import session from "express-session";
 import router from "./routes/index.js";
 import fs from 'fs';
 import hbs from "hbs";
-import { fileURLToPath } from "url";
-import { dirname } from "path";
+import { getModulePaths } from "./src/utils/paths.js";
 
 hbs.registerHelper("multiply", (a, b) => (a * b).toFixed(2));
 hbs.registerHelper("eq", (a, b) => a === b);
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+const { __dirname } = getModulePaths(import.meta.url);
 
 const app = express();
 const PORT = process.env.PORT || 3000;

@@ -24,7 +24,7 @@
 */
 
 import bcrypt from "bcrypt";
-import { User, sequelize } from "../models/userModel.js";
+import { User, sequelize } from "../models/index.js";
 await sequelize.sync();
 
 export const loginPage = (req, res) => res.render("login", { title: "Login" });
@@ -36,7 +36,6 @@ export const dashboardPage = (req, res) => {
   res.render("dashboard", { title: "Dashboard" });
 };
 
-// ✅ Updated loginUser to redirect based on role
 export const loginUser = async (req, res) => {
   const { email, password } = req.body;
   const user = await User.findOne({ where: { email } });
@@ -47,15 +46,13 @@ export const loginUser = async (req, res) => {
 
   req.session.userId = user.id;
 
-  // Redirect based on user role
   if (user.role === "admin") {
     res.redirect("/admin/dashboard");
   } else {
-    res.redirect("/shop"); // customer area
+    res.redirect("/shop");
   }
 };
 
-// ✅ Updated registerUser to automatically set role as "customer"
 export const registerUser = async (req, res) => {
   const { name, email, password } = req.body;
   const hashed = await bcrypt.hash(password, 10);
@@ -64,7 +61,7 @@ export const registerUser = async (req, res) => {
     name,
     email,
     password: hashed,
-    role: "customer", // 👈 auto-assign customer role
+    role: "customer",
   });
 
   req.session.userId = user.id;

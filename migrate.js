@@ -24,10 +24,7 @@
     SOFTWARE.
     */
     
-import { sequelize } from "./models/db.js";
-import Product from "./models/Product.js";
-import User from "./models/userModel.js";
-import Order from "./models/orderModel.js";
+import { sequelize } from "./models/index.js";
 
 (async () => {
   try {
