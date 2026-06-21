@@ -13,20 +13,35 @@ const storage = multer.diskStorage({
 export const upload = multer({ storage });
 
 export const list = async (req, res) => {
-  const products = await Product.findAll();
-  res.render('products/index', { products });
+  try {
+    const products = await Product.findAll();
+    res.render('products/index', { products });
+  } catch (err) {
+    console.error("Error listing products:", err);
+    res.status(500).send("Unable to load products.");
+  }
 };
 
 export const showCreate = (req, res) => res.render('products/create');
 export const create = async (req, res) => {
-  const { title, description, price, qty } = req.body;
-  const image = req.file ? `/uploads/${req.file.filename}` : null;
-  await Product.create({ title, description, price, qty, image, slug: title.toLowerCase().replace(/\s+/g,'-') });
-  res.redirect('/products');
+  try {
+    const { title, description, price, qty } = req.body;
+    const image = req.file ? `/uploads/${req.file.filename}` : null;
+    await Product.create({ title, description, price, qty, image, slug: title.toLowerCase().replace(/\s+/g,'-') });
+    res.redirect('/products');
+  } catch (err) {
+    console.error("Error creating product:", err);
+    res.status(500).send("Failed to create product.");
+  }
 };
 
 export const show = async (req, res) => {
-  const product = await Product.findByPk(req.params.id);
-  if (!product) return res.redirect('/products');
-  res.render('products/show', { product });
+  try {
+    const product = await Product.findByPk(req.params.id);
+    if (!product) return res.redirect('/products');
+    res.render('products/show', { product });
+  } catch (err) {
+    console.error("Error loading product:", err);
+    res.status(500).send("Unable to load product.");
+  }
 };
