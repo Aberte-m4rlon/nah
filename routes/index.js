@@ -7,97 +7,31 @@
 
 import express from "express";
 import bcrypt from "bcrypt";
-import multer from "multer";
-import path from "path";
-import { Sequelize, DataTypes, Op } from "sequelize";
-import { fileURLToPath } from "url";
-import { dirname } from "path";
+import { Op } from "sequelize";
+import { sequelize, User, Product, Order, OrderItem } from "../models/index.js";
+import { upload } from "../src/utils/upload.js";
+import { isAuthenticated, isAdmin, isSeller } from "../src/middleware/auth.js";
 
 const router = express.Router();
 
-// ✅ Setup paths
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-// ✅ Sequelize DB (as provided)
-export const sequelize = new Sequelize("e-commerce", "root", "", {
-  host: "localhost",
-  dialect: "mysql",
-  logging: false
-});
-
-// ✅ Define Models
-const User = sequelize.define("User", {
-  name: DataTypes.STRING,
-  email: { type: DataTypes.STRING, unique: true },
-  password: DataTypes.STRING,
-  role: { type: DataTypes.STRING, defaultValue: "customer" } // admin | seller | customer
-});
-
-const Product = sequelize.define("Product", {
-  name: DataTypes.STRING,
-  description: DataTypes.TEXT,
-  price: DataTypes.FLOAT,
-  image: DataTypes.STRING
-});
-
-const Order = sequelize.define("Order", {
-  total_price: DataTypes.FLOAT,
-  status: { type: DataTypes.STRING, defaultValue: "Pending" }
-});
-
-const OrderItem = sequelize.define("OrderItem", {
-  quantity: DataTypes.INTEGER
-});
-
-// ✅ Model Relations
-User.hasMany(Order);
-Order.belongsTo(User);
-Order.belongsToMany(Product, { through: OrderItem });
-Product.belongsToMany(Order, { through: OrderItem });
-User.hasMany(Product);
-Product.belongsTo(User);
-
-// ✅ Sync DB
+// Sync DB
 sequelize.sync({ alter: true });
 
-// ✅ File Upload Setup
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, path.join(process.cwd(), "public/uploads")),
-  filename: (req, file, cb) => cb(null, Date.now() + "-" + file.originalname)
-});
-const upload = multer({ storage });
-
-// ✅ Middleware
-function isAuthenticated(req, res, next) {
-  if (req.session.user) return next();
-  res.redirect("/login");
-}
-
-function isAdmin(req, res, next) {
-  if (req.session.user && req.session.user.role === "admin") return next();
-  res.redirect("/");
-}
-
-function isSeller(req, res, next) {
-  if (req.session.user && req.session.user.role === "seller") return next();
-  res.redirect("/");
-}
-
 // ============================
-// 🔹 ROUTES START HERE
+// ROUTES START HERE
 // ============================
 
-// 🏠 Home Page
+// Home Page
 router.get("/", async (req, res) => {
   const products = await Product.findAll();
-  res.render("home", { products, user: req.session.user });
+  const featuredProducts = await Product.findAll({ limit: 5, order: [["createdAt", "DESC"]] });
+  res.render("home", { products, featuredProducts, user: req.session.user });
 });
 
-// 👤 Register Page
+// Register Page
 router.get("/register", (req, res) => res.render("register"));
 
-// ✅ Register with Role
+// Register with Role
 router.post("/register", async (req, res) => {
   const { name, email, password, role } = req.body;
   const hashed = await bcrypt.hash(password, 10);
@@ -116,23 +50,22 @@ router.post("/register", async (req, res) => {
   }
 });
 
-// 👥 Login Page
+// Login Page
 router.get("/login", (req, res) => {
   if (req.session.user) {
-    // ✅ Auto redirect if already logged in
     switch (req.session.user.role) {
       case "admin":
         return res.redirect("/admin/dashboard");
       case "seller":
         return res.redirect("/seller/dashboard");
       default:
-        return res.redirect("/"); // Customer = main shop
+        return res.redirect("/");
     }
   }
   res.render("login");
 });
 
-// ✅ Login Logic (fixed redirects)
+// Login Logic
 router.post("/login", async (req, res) => {
   const { email, password } = req.body;
 
@@ -143,29 +76,27 @@ router.post("/login", async (req, res) => {
     const validPass = await bcrypt.compare(password, user.password);
     if (!validPass) return res.send("Incorrect password.");
 
-    // ✅ Store session
     req.session.user = {
       id: user.id,
       role: user.role,
       name: user.name
     };
 
-    // ✅ Redirect by role
     if (user.role === "admin") return res.redirect("/admin/dashboard");
     if (user.role === "seller") return res.redirect("/seller/dashboard");
-    return res.redirect("/"); // Customer goes to shop home
+    return res.redirect("/");
   } catch (error) {
     console.error(error);
     res.status(500).send("Internal server error.");
   }
 });
 
-// 🚪 Logout
+// Logout
 router.get("/logout", (req, res) => {
   req.session.destroy(() => res.redirect("/"));
 });
 
-// 🛒 Add to Cart
+// Add to Cart
 router.post("/cart/add/:id", async (req, res) => {
   const id = req.params.id;
   const product = await Product.findByPk(id);
@@ -185,7 +116,7 @@ router.post("/cart/add/:id", async (req, res) => {
   res.redirect("/cart");
 });
 
-// ✅ Update cart quantity
+// Update cart quantity
 router.post("/cart/update/:id", async (req, res) => {
   const id = req.params.id;
   const qty = parseInt(req.body.qty);
@@ -196,14 +127,14 @@ router.post("/cart/update/:id", async (req, res) => {
   res.redirect("/cart");
 });
 
-// 🛍 Cart Page
+// Cart Page
 router.get("/cart", (req, res) => {
   const cart = req.session.cart || [];
   const total = cart.reduce((sum, p) => sum + p.price * p.qty, 0);
   res.render("cart", { cart, total, user: req.session.user });
 });
 
-// 💳 Checkout
+// Checkout
 router.post("/checkout", isAuthenticated, async (req, res) => {
   const cart = req.session.cart || [];
   if (cart.length === 0) return res.redirect("/cart");
@@ -226,22 +157,21 @@ router.post("/checkout", isAuthenticated, async (req, res) => {
   req.session.cart = [];
   res.render("checkout", { order, user: req.session.user });
 });
-// 🧑‍💼 SELLER DASHBOARD
+
+// SELLER DASHBOARD
 router.get("/seller/dashboard", isSeller, async (req, res) => {
   const sellerId = req.session.user.id;
 
-  // ✅ Only show products owned by this seller
   const products = await Product.findAll({
     where: { UserId: sellerId }
   });
 
-  // ✅ Only show orders that include this seller’s products
   const orders = await Order.findAll({
     include: [
-      { model: User }, // Include customer info
+      { model: User },
       {
         model: Product,
-        where: { UserId: sellerId }, // Filter only seller's products
+        where: { UserId: sellerId },
         through: { attributes: ["quantity"] }
       }
     ],
@@ -251,13 +181,7 @@ router.get("/seller/dashboard", isSeller, async (req, res) => {
   res.render("seller/dashboard", { products, orders, user: req.session.user });
 });
 
-router.get("/", async (req, res) => {
-  const allProducts = await Product.findAll();
-  const featuredProducts = await Product.findAll({ limit: 5, order: [["createdAt", "DESC"]] }); // latest or featured
-  res.render("home", { products: allProducts, featuredProducts, user: req.session.user });
-});
-
-// 🧩 Add Product (Seller)
+// Add Product (Seller)
 router.post("/seller/products", isSeller, upload.single("image"), async (req, res) => {
   const { name, description, price } = req.body;
   const image = "/uploads/" + req.file.filename;
@@ -271,19 +195,19 @@ router.post("/seller/products", isSeller, upload.single("image"), async (req, re
   res.redirect("/seller/dashboard");
 });
 
-// 🗑 Delete Product
+// Delete Product
 router.post("/seller/products/delete/:id", isSeller, async (req, res) => {
   await Product.destroy({ where: { id: req.params.id, UserId: req.session.user.id } });
   res.redirect("/seller/dashboard");
 });
 
-// ✅ Update Order Status
+// Update Order Status
 router.post("/seller/orders/update/:id", isSeller, async (req, res) => {
   await Order.update({ status: req.body.status }, { where: { id: req.params.id } });
   res.redirect("/seller/dashboard");
 });
 
-// 👑 ADMIN DASHBOARD — manage users and counts
+// ADMIN DASHBOARD
 router.get("/admin/dashboard", isAdmin, async (req, res) => {
   const users = await User.findAll({
     where: {
@@ -304,7 +228,7 @@ router.get("/admin/dashboard", isAdmin, async (req, res) => {
   });
 });
 
-// ✅ Admin Add Seller
+// Admin Add Seller
 router.post("/admin/add-seller", isAdmin, async (req, res) => {
   const { name, email, password } = req.body;
   const hashed = await bcrypt.hash(password, 10);
@@ -312,7 +236,7 @@ router.post("/admin/add-seller", isAdmin, async (req, res) => {
   res.redirect("/admin/dashboard");
 });
 
-// 📦 Customer Orders
+// Customer Orders
 router.get("/orders", isAuthenticated, async (req, res) => {
   try {
     const orders = await Order.findAll({
