@@ -25,7 +25,13 @@
 
 import bcrypt from "bcrypt";
 import { User, sequelize } from "../models/userModel.js";
-await sequelize.sync();
+
+try {
+  await sequelize.sync();
+} catch (err) {
+  console.error("Failed to sync database:", err);
+  process.exit(1);
+}
 
 export const loginPage = (req, res) => res.render("login", { title: "Login" });
 export const registerPage = (req, res) => res.render("register", { title: "Register" });
@@ -38,40 +44,52 @@ export const dashboardPage = (req, res) => {
 
 // ✅ Updated loginUser to redirect based on role
 export const loginUser = async (req, res) => {
-  const { email, password } = req.body;
-  const user = await User.findOne({ where: { email } });
-  if (!user) return res.send("User not found");
+  try {
+    const { email, password } = req.body;
+    const user = await User.findOne({ where: { email } });
+    if (!user) return res.send("User not found");
 
-  const match = await bcrypt.compare(password, user.password);
-  if (!match) return res.send("Incorrect password");
+    const match = await bcrypt.compare(password, user.password);
+    if (!match) return res.send("Incorrect password");
 
-  req.session.userId = user.id;
+    req.session.userId = user.id;
 
-  // Redirect based on user role
-  if (user.role === "admin") {
-    res.redirect("/admin/dashboard");
-  } else {
-    res.redirect("/shop"); // customer area
+    // Redirect based on user role
+    if (user.role === "admin") {
+      res.redirect("/admin/dashboard");
+    } else {
+      res.redirect("/shop");
+    }
+  } catch (err) {
+    console.error("Login error:", err);
+    res.status(500).send("Internal server error.");
   }
 };
 
 // ✅ Updated registerUser to automatically set role as "customer"
 export const registerUser = async (req, res) => {
-  const { name, email, password } = req.body;
-  const hashed = await bcrypt.hash(password, 10);
+  try {
+    const { name, email, password } = req.body;
+    const hashed = await bcrypt.hash(password, 10);
 
-  const user = await User.create({
-    name,
-    email,
-    password: hashed,
-    role: "customer", // 👈 auto-assign customer role
-  });
+    const user = await User.create({
+      name,
+      email,
+      password: hashed,
+      role: "customer",
+    });
 
-  req.session.userId = user.id;
-  res.redirect("/shop");
+    req.session.userId = user.id;
+    res.redirect("/shop");
+  } catch (err) {
+    console.error("Registration error:", err);
+    res.status(500).send("Registration failed. Please try again.");
+  }
 };
 
 export const logoutUser = (req, res) => {
-  req.session.destroy();
-  res.redirect("/login");
+  req.session.destroy((err) => {
+    if (err) console.error("Error destroying session:", err);
+    res.redirect("/login");
+  });
 };

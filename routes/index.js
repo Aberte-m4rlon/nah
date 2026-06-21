@@ -59,7 +59,10 @@ User.hasMany(Product);
 Product.belongsTo(User);
 
 // ✅ Sync DB
-sequelize.sync({ alter: true });
+sequelize.sync({ alter: true }).catch(err => {
+  console.error("Failed to sync database:", err);
+  process.exit(1);
+});
 
 // ✅ File Upload Setup
 const storage = multer.diskStorage({
@@ -90,8 +93,13 @@ function isSeller(req, res, next) {
 
 // 🏠 Home Page
 router.get("/", async (req, res) => {
-  const products = await Product.findAll();
-  res.render("home", { products, user: req.session.user });
+  try {
+    const products = await Product.findAll();
+    res.render("home", { products, user: req.session.user });
+  } catch (err) {
+    console.error("Error loading home page:", err);
+    res.status(500).send("Unable to load products.");
+  }
 });
 
 // 👤 Register Page
@@ -99,10 +107,10 @@ router.get("/register", (req, res) => res.render("register"));
 
 // ✅ Register with Role
 router.post("/register", async (req, res) => {
-  const { name, email, password, role } = req.body;
-  const hashed = await bcrypt.hash(password, 10);
-
   try {
+    const { name, email, password, role } = req.body;
+    const hashed = await bcrypt.hash(password, 10);
+
     await User.create({
       name,
       email,
@@ -162,27 +170,35 @@ router.post("/login", async (req, res) => {
 
 // 🚪 Logout
 router.get("/logout", (req, res) => {
-  req.session.destroy(() => res.redirect("/"));
+  req.session.destroy((err) => {
+    if (err) console.error("Error destroying session:", err);
+    res.redirect("/");
+  });
 });
 
 // 🛒 Add to Cart
 router.post("/cart/add/:id", async (req, res) => {
-  const id = req.params.id;
-  const product = await Product.findByPk(id);
-  if (!product) return res.send("Product not found.");
+  try {
+    const id = req.params.id;
+    const product = await Product.findByPk(id);
+    if (!product) return res.status(404).send("Product not found.");
 
-  if (!req.session.cart) req.session.cart = [];
+    if (!req.session.cart) req.session.cart = [];
 
-  const existing = req.session.cart.find(p => p.id == id);
-  if (existing) existing.qty++;
-  else req.session.cart.push({
-    id,
-    name: product.name,
-    price: product.price,
-    qty: 1
-  });
+    const existing = req.session.cart.find(p => p.id == id);
+    if (existing) existing.qty++;
+    else req.session.cart.push({
+      id,
+      name: product.name,
+      price: product.price,
+      qty: 1
+    });
 
-  res.redirect("/cart");
+    res.redirect("/cart");
+  } catch (err) {
+    console.error("Error adding to cart:", err);
+    res.status(500).send("Unable to add product to cart.");
+  }
 });
 
 // ✅ Update cart quantity
@@ -205,111 +221,151 @@ router.get("/cart", (req, res) => {
 
 // 💳 Checkout
 router.post("/checkout", isAuthenticated, async (req, res) => {
-  const cart = req.session.cart || [];
-  if (cart.length === 0) return res.redirect("/cart");
+  try {
+    const cart = req.session.cart || [];
+    if (cart.length === 0) return res.redirect("/cart");
 
-  const total = cart.reduce((sum, p) => sum + p.price * p.qty, 0);
+    const total = cart.reduce((sum, p) => sum + p.price * p.qty, 0);
 
-  const order = await Order.create({
-    UserId: req.session.user.id,
-    total_price: total
-  });
-
-  for (const item of cart) {
-    await OrderItem.create({
-      OrderId: order.id,
-      ProductId: item.id,
-      quantity: item.qty
+    const order = await Order.create({
+      UserId: req.session.user.id,
+      total_price: total
     });
+
+    for (const item of cart) {
+      await OrderItem.create({
+        OrderId: order.id,
+        ProductId: item.id,
+        quantity: item.qty
+      });
+    }
+
+    req.session.cart = [];
+    res.render("checkout", { order, user: req.session.user });
+  } catch (err) {
+    console.error("Checkout error:", err);
+    res.status(500).send("Checkout failed. Please try again.");
   }
-
-  req.session.cart = [];
-  res.render("checkout", { order, user: req.session.user });
 });
-// 🧑‍💼 SELLER DASHBOARD
+// SELLER DASHBOARD
 router.get("/seller/dashboard", isSeller, async (req, res) => {
-  const sellerId = req.session.user.id;
+  try {
+    const sellerId = req.session.user.id;
 
-  // ✅ Only show products owned by this seller
-  const products = await Product.findAll({
-    where: { UserId: sellerId }
-  });
+    const products = await Product.findAll({
+      where: { UserId: sellerId }
+    });
 
-  // ✅ Only show orders that include this seller’s products
-  const orders = await Order.findAll({
-    include: [
-      { model: User }, // Include customer info
-      {
-        model: Product,
-        where: { UserId: sellerId }, // Filter only seller's products
-        through: { attributes: ["quantity"] }
-      }
-    ],
-    order: [["createdAt", "DESC"]]
-  });
+    const orders = await Order.findAll({
+      include: [
+        { model: User },
+        {
+          model: Product,
+          where: { UserId: sellerId },
+          through: { attributes: ["quantity"] }
+        }
+      ],
+      order: [["createdAt", "DESC"]]
+    });
 
-  res.render("seller/dashboard", { products, orders, user: req.session.user });
+    res.render("seller/dashboard", { products, orders, user: req.session.user });
+  } catch (err) {
+    console.error("Error loading seller dashboard:", err);
+    res.status(500).send("Unable to load seller dashboard.");
+  }
 });
+
 
 router.get("/", async (req, res) => {
-  const allProducts = await Product.findAll();
-  const featuredProducts = await Product.findAll({ limit: 5, order: [["createdAt", "DESC"]] }); // latest or featured
-  res.render("home", { products: allProducts, featuredProducts, user: req.session.user });
+  try {
+    const allProducts = await Product.findAll();
+    const featuredProducts = await Product.findAll({ limit: 5, order: [["createdAt", "DESC"]] });
+    res.render("home", { products: allProducts, featuredProducts, user: req.session.user });
+  } catch (err) {
+    console.error("Error loading home page:", err);
+    res.status(500).send("Unable to load products.");
+  }
 });
 
 // 🧩 Add Product (Seller)
 router.post("/seller/products", isSeller, upload.single("image"), async (req, res) => {
-  const { name, description, price } = req.body;
-  const image = "/uploads/" + req.file.filename;
-  await Product.create({
-    name,
-    description,
-    price,
-    image,
-    UserId: req.session.user.id
-  });
-  res.redirect("/seller/dashboard");
+  try {
+    const { name, description, price } = req.body;
+    if (!req.file) return res.status(400).send("Product image is required.");
+    const image = "/uploads/" + req.file.filename;
+    await Product.create({
+      name,
+      description,
+      price,
+      image,
+      UserId: req.session.user.id
+    });
+    res.redirect("/seller/dashboard");
+  } catch (err) {
+    console.error("Error adding product:", err);
+    res.status(500).send("Failed to add product.");
+  }
 });
 
 // 🗑 Delete Product
 router.post("/seller/products/delete/:id", isSeller, async (req, res) => {
-  await Product.destroy({ where: { id: req.params.id, UserId: req.session.user.id } });
-  res.redirect("/seller/dashboard");
+  try {
+    await Product.destroy({ where: { id: req.params.id, UserId: req.session.user.id } });
+    res.redirect("/seller/dashboard");
+  } catch (err) {
+    console.error("Error deleting product:", err);
+    res.status(500).send("Failed to delete product.");
+  }
 });
 
 // ✅ Update Order Status
 router.post("/seller/orders/update/:id", isSeller, async (req, res) => {
-  await Order.update({ status: req.body.status }, { where: { id: req.params.id } });
-  res.redirect("/seller/dashboard");
+  try {
+    await Order.update({ status: req.body.status }, { where: { id: req.params.id } });
+    res.redirect("/seller/dashboard");
+  } catch (err) {
+    console.error("Error updating order status:", err);
+    res.status(500).send("Failed to update order status.");
+  }
 });
 
 // 👑 ADMIN DASHBOARD — manage users and counts
 router.get("/admin/dashboard", isAdmin, async (req, res) => {
-  const users = await User.findAll({
-    where: {
-      role: {
-        [Op.in]: ["seller", "customer"]
+  try {
+    const users = await User.findAll({
+      where: {
+        role: {
+          [Op.in]: ["seller", "customer"]
+        }
       }
-    }
-  });
+    });
 
-  const sellerCount = users.filter(u => u.role === "seller").length;
-  const customerCount = users.filter(u => u.role === "customer").length;
+    const sellerCount = users.filter(u => u.role === "seller").length;
+    const customerCount = users.filter(u => u.role === "customer").length;
 
-  res.render("admin/dashboard", {
-    users,
-    sellerCount,
-    customerCount,
-    user: req.session.user
-  });
+    res.render("admin/dashboard", {
+      users,
+      sellerCount,
+      customerCount,
+      user: req.session.user
+    });
+  } catch (err) {
+    console.error("Error loading admin dashboard:", err);
+    res.status(500).send("Unable to load admin dashboard.");
+  }
 });
 
 // ✅ Admin Add Seller
 router.post("/admin/add-seller", isAdmin, async (req, res) => {
-  const { name, email, password } = req.body;
-  const hashed = await bcrypt.hash(password, 10);
-  await User.create({ name, email, password: hashed, role: "seller" });
-  res.redirect("/admin/dashboard");
+  try {
+    const { name, email, password } = req.body;
+    const hashed = await bcrypt.hash(password, 10);
+    await User.create({ name, email, password: hashed, role: "seller" });
+    res.redirect("/admin/dashboard");
+  } catch (err) {
+    console.error("Error adding seller:", err);
+    res.status(500).send("Failed to add seller.");
+  }
 });
 
 // 📦 Customer Orders
