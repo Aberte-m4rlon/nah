@@ -26,6 +26,8 @@
 import express from "express";
 import path from "path";
 import session from "express-session";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
 import router from "./routes/index.js";
 import fs from 'fs';
 import hbs from "hbs";
@@ -41,14 +43,33 @@ const __dirname = dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Security headers
+app.use(helmet());
+app.disable("x-powered-by");
+
+// Rate limiting for auth endpoints
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: "Too many attempts, please try again later."
+});
+app.use("/login", authLimiter);
+app.use("/register", authLimiter);
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(process.cwd(), "public")));
 
 app.use(session({
-  secret: "xianfire-secret-key",
+  secret: process.env.SESSION_SECRET || "xianfire-secret-key-change-me",
   resave: false,
-  saveUninitialized: false
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    maxAge: 24 * 60 * 60 * 1000
+  }
 }));
 
 app.engine("xian", async (filePath, options, callback) => {

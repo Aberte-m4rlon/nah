@@ -19,12 +19,17 @@ const router = express.Router();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// ✅ Sequelize DB (as provided)
-export const sequelize = new Sequelize("e-commerce", "root", "", {
-  host: "localhost",
-  dialect: "mysql",
-  logging: false
-});
+// ✅ Sequelize DB
+export const sequelize = new Sequelize(
+  process.env.DB_NAME || "e-commerce",
+  process.env.DB_USER || "root",
+  process.env.DB_PASS || "",
+  {
+    host: process.env.DB_HOST || "localhost",
+    dialect: "mysql",
+    logging: false
+  }
+);
 
 // ✅ Define Models
 const User = sequelize.define("User", {
@@ -58,15 +63,33 @@ Product.belongsToMany(Order, { through: OrderItem });
 User.hasMany(Product);
 Product.belongsTo(User);
 
-// ✅ Sync DB
-sequelize.sync({ alter: true });
+// ✅ Sync DB (only in development)
+if (process.env.NODE_ENV !== "production") {
+  sequelize.sync({ alter: true });
+}
 
-// ✅ File Upload Setup
+// ✅ File Upload Setup (with validation)
+const ALLOWED_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, path.join(process.cwd(), "public/uploads")),
-  filename: (req, file, cb) => cb(null, Date.now() + "-" + file.originalname)
+  filename: (req, file, cb) => {
+    const sanitized = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
+    cb(null, Date.now() + "-" + sanitized);
+  }
 });
-const upload = multer({ storage });
+const upload = multer({
+  storage,
+  limits: { fileSize: MAX_FILE_SIZE },
+  fileFilter: (req, file, cb) => {
+    if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error("Only image files (JPEG, PNG, GIF, WebP) are allowed."));
+    }
+  }
+});
 
 // ✅ Middleware
 function isAuthenticated(req, res, next) {
@@ -97,9 +120,23 @@ router.get("/", async (req, res) => {
 // 👤 Register Page
 router.get("/register", (req, res) => res.render("register"));
 
-// ✅ Register with Role
+// ✅ Register (role always forced to "customer" to prevent privilege escalation)
 router.post("/register", async (req, res) => {
-  const { name, email, password, role } = req.body;
+  const { name, email, password } = req.body;
+
+  if (!name || !email || !password) {
+    return res.status(400).send("Name, email, and password are required.");
+  }
+
+  if (password.length < 8) {
+    return res.status(400).send("Password must be at least 8 characters.");
+  }
+
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(email)) {
+    return res.status(400).send("Invalid email format.");
+  }
+
   const hashed = await bcrypt.hash(password, 10);
 
   try {
@@ -107,7 +144,7 @@ router.post("/register", async (req, res) => {
       name,
       email,
       password: hashed,
-      role: role || "customer"
+      role: "customer"
     });
     res.redirect("/login");
   } catch (err) {
@@ -138,10 +175,10 @@ router.post("/login", async (req, res) => {
 
   try {
     const user = await User.findOne({ where: { email } });
-    if (!user) return res.send("No account found with this email.");
+    if (!user) return res.send("Invalid email or password.");
 
     const validPass = await bcrypt.compare(password, user.password);
-    if (!validPass) return res.send("Incorrect password.");
+    if (!validPass) return res.send("Invalid email or password.");
 
     // ✅ Store session
     req.session.user = {
@@ -277,9 +314,28 @@ router.post("/seller/products/delete/:id", isSeller, async (req, res) => {
   res.redirect("/seller/dashboard");
 });
 
-// ✅ Update Order Status
+// ✅ Update Order Status (only for orders containing seller's products)
 router.post("/seller/orders/update/:id", isSeller, async (req, res) => {
-  await Order.update({ status: req.body.status }, { where: { id: req.params.id } });
+  const allowedStatuses = ["Pending", "Processing", "Shipped", "Delivered", "Cancelled"];
+  const status = req.body.status;
+
+  if (!allowedStatuses.includes(status)) {
+    return res.status(400).send("Invalid status.");
+  }
+
+  const order = await Order.findOne({
+    where: { id: req.params.id },
+    include: [{
+      model: Product,
+      where: { UserId: req.session.user.id }
+    }]
+  });
+
+  if (!order) {
+    return res.status(403).send("Unauthorized: you can only update orders for your products.");
+  }
+
+  await Order.update({ status }, { where: { id: req.params.id } });
   res.redirect("/seller/dashboard");
 });
 
